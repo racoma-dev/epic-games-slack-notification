@@ -42,6 +42,9 @@ async function main() {
 
   const state = await loadState(statePath);
   const novel = selectNewOffers(active, state);
+  console.log(
+    `[check] promotions=${offers.length} eligible=${active.length} new=${novel.length}`,
+  );
 
   if (novel.length === 0) {
     console.log("[check] no new free offers");

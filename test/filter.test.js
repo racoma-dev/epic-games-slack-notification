@@ -70,6 +70,15 @@ test("filter: excludes DLC by default", () => {
   assert.deepEqual(out.map((o) => o.offerId), ["A"]);
 });
 
+test("filter: explicit ADD_ON takes precedence over a base game category", () => {
+  const dlc = { ...baseFree, offerType: "ADD_ON" };
+  assert.deepEqual(filterCurrentFreeOffers([dlc], { now: NOW }), []);
+  assert.deepEqual(
+    filterCurrentFreeOffers([dlc], { now: NOW, config: { includeAddons: true } }),
+    [dlc],
+  );
+});
+
 test("filter: includes game bundles by category path", () => {
   const bundle = {
     ...baseFree,

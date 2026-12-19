@@ -18,9 +18,9 @@
  *
  * Rules:
  *   - Active window:  startDate <= now < endDate
- *   - Usually paid: originalPrice > 0
+ *   - Usually paid: originalPrice > 0, except revealed Epic vault giveaways
  *   - Currently free: discountPrice === 0
- *   - PC game: games/edition/base or bundles/games category path
+ *   - PC game, game bundle or a revealed vault game
  *   - Excludes DLC / add-ons by default
  *
  * @param {Offer[]} offers
@@ -41,8 +41,9 @@ export function filterCurrentFreeOffers(
   return offers.filter(
     (offer) =>
       isCurrentlyActive(offer, nowMs) &&
-      isEffectivelyFree(offer) &&
-      isAllowedType(offer, includeAddons),
+      offer.discountPrice === 0 &&
+      (isRevealedVaultGame(offer) ||
+        (offer.originalPrice > 0 && isAllowedType(offer, includeAddons))),
   );
 }
 
@@ -53,15 +54,32 @@ function isCurrentlyActive(offer, nowMs) {
   return start <= nowMs && nowMs < end;
 }
 
-function isEffectivelyFree(offer) {
-  return offer?.originalPrice > 0 && offer?.discountPrice === 0;
+// Epic lists holiday mystery games as campaign placeholders with two zero
+// prices even after reveal. A real productSlug replaces "[]" on reveal.
+// urlSlug is already set before reveal and must not be used as evidence.
+function isRevealedVaultGame(offer) {
+  const paths = offer.categoryPaths ?? [];
+  const title = offer.title?.trim();
+  return (
+    offer.offerType === "OTHERS" &&
+    paths.includes("freegames/vaulted") &&
+    paths.includes("games") &&
+    Number.isFinite(offer.originalPrice) &&
+    offer.originalPrice >= 0 &&
+    offer.discountPercentage === 0 &&
+    Boolean(title) &&
+    !/^Mystery Game\b/i.test(title) &&
+    typeof offer.productSlug === "string" &&
+    /^[a-z0-9][a-z0-9_-]*$/i.test(offer.productSlug) &&
+    offer.productSlug.toLowerCase() !== "free-games"
+  );
 }
 
 function isAllowedType(offer, includeAddons) {
+  if (offer?.offerType === "ADD_ON") return includeAddons;
   const paths = Array.isArray(offer?.categoryPaths) ? offer.categoryPaths : [];
   if (paths.includes("games/edition/base")) return true;
   if (paths.includes("bundles/games")) return true;
-  if (includeAddons && offer?.offerType === "ADD_ON") return true;
   if (paths.length > 0) return false;
   return offer?.offerType === "BASE_GAME";
 }
