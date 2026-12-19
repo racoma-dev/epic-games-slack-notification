@@ -60,7 +60,30 @@ test("provider: mapToOffers builds store URL from productSlug", async () => {
 test("provider: mapToOffers prefers catalogNs.mappings slug and strips trailing /home", async () => {
   const offers = mapToOffers(await loadFixture(), { logger: silentLogger });
   const slug = offers.find((o) => o.title === "Slug From CatalogNs");
+  assert.equal(slug.productSlug, "from-catalog-ns");
   assert.equal(slug.url, "https://store.epicgames.com/ja-JP/p/from-catalog-ns");
+});
+
+test("provider: only a product page proves a vault reveal, not a campaign URL", async () => {
+  const json = await loadFixture();
+  const game = json.data.Catalog.searchStore.elements[0];
+  game.catalogNs.mappings = [];
+  game.productSlug = "[]";
+  game.urlSlug = "holidaysale-mysterygame";
+  assert.equal(mapToOffers(json)[0].productSlug, null);
+  game.productSlug = null;
+  game.offerMappings = [{ pageType: "productHome", pageSlug: "revealed-game" }];
+  assert.equal(mapToOffers(json)[0].productSlug, "revealed-game");
+});
+
+test("provider: the revealed product slug and its link use the same normalized path", async () => {
+  const json = await loadFixture();
+  const game = json.data.Catalog.searchStore.elements[0];
+  game.catalogNs.mappings = [];
+  game.productSlug = " revealed-game/home ";
+  const [offer] = mapToOffers(json, { logger: silentLogger });
+  assert.equal(offer.productSlug, "revealed-game");
+  assert.equal(offer.url, "https://store.epicgames.com/ja-JP/p/revealed-game");
 });
 
 test("provider: mapToOffers expands multiple promos within one element", async () => {

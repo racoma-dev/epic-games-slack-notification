@@ -134,8 +134,10 @@ export function buildMessageText(offer, { now = new Date() } = {}) {
     if (remaining) lines.push(remaining);
   }
 
-  const price = formatPrice(offer?.originalPrice, offer?.currencyCode);
-  if (price) lines.push(`通常価格: ${price}`);
+  if (offer?.originalPrice > 0) {
+    const price = formatPrice(offer.originalPrice, offer.currencyCode);
+    if (price) lines.push(`通常価格: ${price}`);
+  }
 
   const typeLabel = offerTypeLabel(offer?.offerType);
   if (typeLabel) lines.push(`種別: ${typeLabel}`);

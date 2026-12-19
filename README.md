@@ -1,17 +1,17 @@
 # epic-games-slack-notification
 
-Epic Games Store の無料配布（週次・24h・72h 限定含む）を GitHub Actions の cron で 15 分ごとに監視し、**通常は有料だが現在無料になっているPCゲームの新規検知のみ** Slack に通知する MVP。
+Epic Games Store の PC ゲームの期間限定無料配布（週次・24h・72h 限定含む）を GitHub Actions で監視し、新たに検知した配布を Slack に通知します。
 
 要件詳細は Linear の [Requirements ドキュメント](https://linear.app/racoma-dev/document/requirements-b5aeb97f7809) を参照。
 
 ## 主な機能
 
 - **15 分間隔の自動監視** — GitHub Actions cron + 手動実行 (`workflow_dispatch`)
-- **通常有料のPCゲームのみ通知** — `originalPrice > 0` かつ `discountPrice === 0` のゲーム本体 / ゲームバンドルを対象にし、常設 Free-to-Play と DLC / Add-on は除外
+- **期間限定配布の検知** — 通常有料のゲーム本体・ゲームバンドルと、公開済みのミステリーゲームを対象にします。常設 Free-to-Play と未公開の予告は除外し、DLC は既定で除外します。
 - **重複通知防止** — `offerId|startDate|endDate` をキーに通知済みを記録、再通知は再プロモ（期間変更）時のみ
 - **JST 表示** — Slack 上では日時を `Asia/Tokyo` で描画、内部処理は UTC のまま
 - **失敗時 retry セーフ** — Slack 投稿に失敗した offer は state に記録されないので、次回 cron で自動再試行
-- **依存ゼロ** — Node.js 20 標準機能のみ（`fetch`, `node:test`）
+- **依存ゼロ** — Node.js の標準機能のみ（`fetch`, `node:test`）。GitHub Actions では Node.js 24 を使用します。
 
 ## アーキテクチャ
 
@@ -103,7 +103,7 @@ scripts/check-epic-free-games.js   ← エントリポイント
 
 - 配布中の無料ゲームがあれば Slack に通知が届く
 - 該当が無い場合は `[check] no new free offers` のログで終了
-- 同じ条件でもう一度 `Run workflow` すると、state により `[check] notified=0 ...` になり Slack には届かない
+- 同じ条件でもう一度 `Run workflow` すると、通知済みのためログに `new=0` と表示され、Slack には届かない
 
 ここまで通れば本番稼働 OK。以降は cron が UTC `7,22,37,52` 分に自動実行します（JST だとそれぞれ +9h）。
 
@@ -123,7 +123,12 @@ scripts/check-epic-free-games.js   ← エントリポイント
 
 ### 検知対象と既知の制約
 
-検知対象は Epic の `freeGamesPromotions` endpoint に載る offer のうち、現在 promotion 期間内で、通常価格が 0 より大きく、現在価格が 0 のPCゲーム本体またはゲームバンドルです。`Firestone Online Idle RPG` のような常設 Free-to-Play、DLC、Add-on、期限切れ、公開予定のみの offer は通知しません。
+Epic の `freeGamesPromotions` に掲載された配布のうち、開始時刻以降、終了時刻より前で現在価格が 0 のものを調べます。
+
+- 通常の配布では、通常価格が 0 より大きい PC ゲーム本体とゲームバンドルを対象にします。
+- ホリデーセールなどのミステリーゲームでは、公開後も配布枠の通常価格が 0 のままになることがあります。`OTHERS` で `freegames/vaulted` と `games` の両カテゴリが付き、全額割引（`discountPercentage: 0`）でタイトルと商品ページが公開されたものも通知します。予告の `productSlug: "[]"` は除外し、通常価格が不明な場合は Slack に表示しません。
+
+[GitHub Actions の定期実行](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) は混雑時に遅延・欠落することがあります。15 分間隔は設定値です。配布期間中に一度も実行されなかった場合、終了後の通知は行いません。
 
 Mega Sale 経由の `-100%` 配布（例: Hogwarts Legacy）は、現在利用している `freeGamesPromotions` endpoint に載らない場合があります。これらは Cloudflare 配下の別 endpoint でしか確認できないため、MVP では検知対象外です。
 
@@ -150,13 +155,13 @@ npm test
 
 | 症状                                | 切り分け                                                                                                      |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| 手動 dispatch しても Slack に来ない | Actions ログで `[check] no new free offers` なら本当に新規無料ゲームが無い／state に既に記録済み              |
+| 手動 dispatch しても Slack に来ない | Actions ログの `promotions`（取得した配布期間の数）、`eligible`（条件に合う数）、`new`（未通知の数）を順に確認 |
 | state を確認したい                  | `data/seen-epic-offers.json` を見る。再通知させたい entry はそのキーの行を消して PR でコミット                |
 | 60 日アクティビティ無しで cron 停止 | Public repo の GitHub 仕様。手動 dispatch するか、軽い commit を 1 つ push すれば再開                         |
 
 ### 取得失敗（Epic API 5xx / 4xx）
 
-- 一過性なら次の cron（15 分後）で自動回復
+- 一過性なら次の実行時に再取得
 - 連続して 4xx が出続ける場合は Epic 側のエンドポイント変更の可能性。`scripts/providers/epic.js` の `DEFAULT_ENDPOINT` を見直す
 - `[epic-provider] HTTP <code>` ログにエラー本文が記録されるので参考に
 
@@ -186,7 +191,7 @@ npm test
 ## 開発
 
 ```sh
-# テスト一括実行（72 ケース・~270ms）
+# テスト一括実行
 npm test
 
 # 構文チェックのみ

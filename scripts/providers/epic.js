@@ -23,6 +23,7 @@ const USER_AGENT =
  * @typedef {Object} EpicOffer
  * @property {string} offerId            Epic element id
  * @property {string} productId          Epic namespace
+ * @property {string|null} productSlug   Product page, distinct from the campaign urlSlug
  * @property {string} title
  * @property {string} startDate          ISO 8601
  * @property {string} endDate            ISO 8601
@@ -36,7 +37,7 @@ const USER_AGENT =
  */
 
 /**
- * Fetch active and upcoming Epic promotional offers and return them as a
+ * Fetch Epic promotional offers (excluding upcoming offers) and return them as a
  * flat array of EpicOffer. Throws on transport / parse / shape errors.
  *
  * @param {Object} [options]
@@ -148,9 +149,15 @@ function extractOffersFromElement(el, { locale, storeBase }) {
 
 function buildOffer(el, promo, { locale, storeBase }) {
   const totalPrice = el?.price?.totalPrice ?? null;
+  const productSlug =
+    pickSlug(el?.catalogNs?.mappings) ||
+    pickSlug(el?.offerMappings) ||
+    cleanSlug(el?.productSlug);
+  const slug = productSlug || cleanSlug(el?.urlSlug);
   return {
     offerId: String(el?.id ?? ""),
     productId: String(el?.namespace ?? ""),
+    productSlug,
     title: String(el?.title ?? ""),
     startDate: promo.startDate,
     endDate: promo.endDate,
@@ -158,7 +165,7 @@ function buildOffer(el, promo, { locale, storeBase }) {
     discountPrice: numericOrNull(totalPrice?.discountPrice),
     currencyCode: stringOrNull(totalPrice?.currencyCode),
     discountPercentage: numericOrNull(promo?.discountSetting?.discountPercentage),
-    url: buildStoreUrl(el, locale, storeBase),
+    url: slug ? `${storeBase}/${locale}/p/${slug}` : `${storeBase}/${locale}/free-games`,
     offerType: String(el?.offerType ?? "UNKNOWN"),
     categoryPaths: categoryPaths(el?.categories),
   };
@@ -173,22 +180,15 @@ function buildRequestUrl(endpoint, locale, country) {
   return `${endpoint}?${params.toString()}`;
 }
 
-function buildStoreUrl(el, locale, storeBase) {
-  const slug =
-    pickSlug(el?.catalogNs?.mappings) ||
-    pickSlug(el?.offerMappings) ||
-    el?.productSlug ||
-    el?.urlSlug ||
-    "";
-  if (!slug) return `${storeBase}/${locale}/free-games`;
-  const cleaned = String(slug).replace(/\/home$/, "");
-  return `${storeBase}/${locale}/p/${cleaned}`;
+function cleanSlug(value) {
+  const slug = stringOrNull(value)?.trim().replace(/\/home$/, "");
+  return slug && slug !== "[]" ? slug : null;
 }
 
 function pickSlug(mappings) {
   if (!Array.isArray(mappings)) return null;
   const productHome = mappings.find((m) => m?.pageType === "productHome");
-  return productHome?.pageSlug ?? null;
+  return cleanSlug(productHome?.pageSlug);
 }
 
 function numericOrNull(v) {
