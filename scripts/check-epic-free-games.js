@@ -9,6 +9,7 @@
 // CI commit/push of the state file lives in the workflow (RCM-67).
 
 import { fetchEpicFreeOffers } from "./providers/epic.js";
+import { enrichOffers } from "./lib/enrich.js";
 import { filterCurrentFreeOffers } from "./lib/filter.js";
 import {
   loadState,
@@ -51,7 +52,10 @@ async function main() {
     return;
   }
 
-  const results = await notifyOffers(novel, { webhookUrl, now });
+  // Ratings / list prices are optional extras; a failed lookup never blocks
+  // the notification (see lib/enrich.js).
+  const enriched = await enrichOffers(novel, { locale, country });
+  const results = await notifyOffers(enriched, { webhookUrl, now });
   const succeeded = results.filter((r) => r.ok).map((r) => r.offer);
   const failed = results.filter((r) => !r.ok);
 

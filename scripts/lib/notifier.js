@@ -62,15 +62,20 @@ export async function notifyOffer(
   }
 
   const text = buildMessageText(offer, { now });
-  const payload = { text };
+  const blocks = buildMessageBlocks(offer, { now });
 
   let response;
   try {
-    response = await fetchImpl(webhookUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    response = await postToSlack(fetchImpl, webhookUrl, { text, blocks });
+    if (!response.ok && response.status === 400) {
+      // Slack rejects the whole message when it dislikes a block. Retry as
+      // plain text so a Block Kit problem can never cost us the notification.
+      const body = redactSecrets(await safeReadText(response), webhookUrl).slice(0, 300);
+      logger.warn(
+        `[notifier] Slack rejected the block payload for "${offer?.title ?? "unknown"}" (HTTP 400 ${body}); retrying as plain text`,
+      );
+      response = await postToSlack(fetchImpl, webhookUrl, { text });
+    }
   } catch (err) {
     const safeMsg = redactSecrets(err?.message ?? err, webhookUrl);
     logger.error(
@@ -126,6 +131,9 @@ export function buildMessageText(offer, { now = new Date() } = {}) {
   const lines = ["🎮 Epic無料配布を検知"];
   lines.push(`タイトル: ${offer?.title || "(タイトル不明)"}`);
 
+  const rating = formatRating(offer?.rating);
+  if (rating) lines.push(`レビュー: ★${rating} / 5`);
+
   if (offer?.endDate) lines.push(`期限: ${formatJst(offer.endDate)}`);
   if (offer?.startDate) lines.push(`開始: ${formatJst(offer.startDate)}`);
 
@@ -146,6 +154,46 @@ export function buildMessageText(offer, { now = new Date() } = {}) {
   lines.push(`検知日時: ${formatJst(toIso(now))}`);
 
   return lines.join("\n");
+}
+
+/**
+ * Pure: render the Slack Block Kit layout for one offer — the title image
+ * followed by the message text. Exported for tests.
+ *
+ * @param {Offer} offer
+ * @param {{ now?: Date|string|number }} [opts]
+ * @returns {Array<object>}
+ */
+export function buildMessageBlocks(offer, { now = new Date() } = {}) {
+  const blocks = [];
+  const imageUrl = offer?.imageUrl;
+  if (typeof imageUrl === "string" && /^https:\/\//.test(imageUrl)) {
+    blocks.push({
+      type: "image",
+      image_url: imageUrl,
+      alt_text: offer?.title?.trim() || "Epic Games Store",
+    });
+  }
+  blocks.push({
+    type: "section",
+    text: { type: "mrkdwn", text: escapeMrkdwn(buildMessageText(offer, { now })) },
+  });
+  return blocks;
+}
+
+export function formatRating(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  if (value <= 0 || value > 5) return null;
+  return value.toFixed(2);
+}
+
+// Slack only treats `&`, `<` and `>` as markup in mrkdwn text; everything
+// else is rendered literally.
+function escapeMrkdwn(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
 }
 
 export function formatJst(iso) {
@@ -215,6 +263,14 @@ function toIso(now) {
   if (now instanceof Date) return now.toISOString();
   if (typeof now === "number") return new Date(now).toISOString();
   return new Date(String(now)).toISOString();
+}
+
+function postToSlack(fetchImpl, webhookUrl, payload) {
+  return fetchImpl(webhookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 async function safeReadText(response) {
