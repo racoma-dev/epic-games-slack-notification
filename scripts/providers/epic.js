@@ -32,6 +32,7 @@ const USER_AGENT =
  * @property {string|null} currencyCode
  * @property {number|null} discountPercentage  Epic semantics: 0 = fully discounted
  * @property {string} url
+ * @property {string|null} imageUrl      Wide key image used as the Slack title image
  * @property {string} offerType          BASE_GAME | ADD_ON | BUNDLE | ...
  * @property {string[]} categoryPaths    Epic category paths used for game/add-on gating
  */
@@ -166,6 +167,7 @@ function buildOffer(el, promo, { locale, storeBase }) {
     currencyCode: stringOrNull(totalPrice?.currencyCode),
     discountPercentage: numericOrNull(promo?.discountSetting?.discountPercentage),
     url: slug ? `${storeBase}/${locale}/p/${slug}` : `${storeBase}/${locale}/free-games`,
+    imageUrl: pickImageUrl(el?.keyImages),
     offerType: String(el?.offerType ?? "UNKNOWN"),
     categoryPaths: categoryPaths(el?.categories),
   };
@@ -197,6 +199,31 @@ function numericOrNull(v) {
 
 function stringOrNull(v) {
   return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+// Slack renders an image block at full message width, so prefer the wide
+// store artwork. "VaultClosed" is the unopened mystery-game teaser and is
+// deliberately not a candidate.
+const IMAGE_TYPE_PRIORITY = [
+  "OfferImageWide",
+  "DieselStoreFrontWide",
+  "Thumbnail",
+  "OfferImageTall",
+];
+
+function pickImageUrl(keyImages) {
+  if (!Array.isArray(keyImages)) return null;
+  for (const type of IMAGE_TYPE_PRIORITY) {
+    const hit = keyImages.find(
+      (image) => image?.type === type && isHttpsUrl(image?.url),
+    );
+    if (hit) return hit.url;
+  }
+  return null;
+}
+
+function isHttpsUrl(value) {
+  return typeof value === "string" && /^https:\/\//.test(value);
 }
 
 function categoryPaths(categories) {

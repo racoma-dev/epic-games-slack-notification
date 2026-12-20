@@ -86,6 +86,60 @@ test("provider: the revealed product slug and its link use the same normalized p
   assert.equal(offer.url, "https://store.epicgames.com/ja-JP/p/revealed-game");
 });
 
+test("provider: mapToOffers picks the wide key image as the title image", () => {
+  const json = {
+    data: {
+      Catalog: {
+        searchStore: {
+          elements: [
+            {
+              title: "Image Game",
+              id: "elem-image",
+              namespace: "ns-image",
+              productSlug: "image-game",
+              keyImages: [
+                { type: "VaultClosed", url: "https://cdn1.epicgames.com/teaser" },
+                { type: "OfferImageTall", url: "https://cdn1.epicgames.com/tall.jpg" },
+                { type: "Thumbnail", url: "https://cdn1.epicgames.com/thumb.jpg" },
+                { type: "OfferImageWide", url: "https://cdn1.epicgames.com/wide.jpg" },
+              ],
+              promotions: {
+                promotionalOffers: [
+                  { promotionalOffers: [{ startDate: "2026-04-30T15:00:00.000Z", endDate: "2026-05-07T15:00:00.000Z" }] },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  assert.equal(mapToOffers(json, { logger: silentLogger })[0].imageUrl, "https://cdn1.epicgames.com/wide.jpg");
+});
+
+test("provider: mapToOffers never uses the closed-vault teaser and tolerates missing images", () => {
+  const element = (keyImages) => ({
+    title: "Image Game",
+    id: "elem-image",
+    namespace: "ns-image",
+    productSlug: "image-game",
+    keyImages,
+    promotions: {
+      promotionalOffers: [
+        { promotionalOffers: [{ startDate: "2026-04-30T15:00:00.000Z", endDate: "2026-05-07T15:00:00.000Z" }] },
+      ],
+    },
+  });
+  const map = (keyImages) =>
+    mapToOffers({ data: { Catalog: { searchStore: { elements: [element(keyImages)] } } } }, { logger: silentLogger })[0].imageUrl;
+
+  assert.equal(map([{ type: "VaultClosed", url: "https://cdn1.epicgames.com/teaser" }]), null);
+  assert.equal(map([{ type: "Thumbnail", url: "http://insecure.example/thumb.jpg" }]), null);
+  assert.equal(map([{ type: "OfferImageTall", url: "https://cdn1.epicgames.com/tall.jpg" }]), "https://cdn1.epicgames.com/tall.jpg");
+  assert.equal(map(undefined), null);
+  assert.equal(map([]), null);
+});
+
 test("provider: mapToOffers expands multiple promos within one element", async () => {
   const offers = mapToOffers(await loadFixture(), { logger: silentLogger });
   const multi = offers.filter((o) => o.title === "Two Promo Element");

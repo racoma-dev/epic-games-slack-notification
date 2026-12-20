@@ -10,6 +10,7 @@ Epic Games Store の PC ゲームの期間限定無料配布（週次・24h・72
 - **期間限定配布の検知** — 通常有料のゲーム本体・ゲームバンドルと、公開済みのミステリーゲームを対象にします。常設 Free-to-Play と未公開の予告は除外し、DLC は既定で除外します。
 - **重複通知防止** — `offerId|startDate|endDate` をキーに通知済みを記録、再通知は再プロモ（期間変更）時のみ
 - **JST 表示** — Slack 上では日時を `Asia/Tokyo` で描画、内部処理は UTC のまま
+- **通知の付加情報** — タイトル画像（Epic のキー画像）、Epic プレイヤー評価の平均点（5 点満点）、通常価格。取得できない項目は省略して通知します
 - **失敗時 retry セーフ** — Slack 投稿に失敗した offer は state に記録されないので、次回 cron で自動再試行
 - **依存ゼロ** — Node.js の標準機能のみ（`fetch`, `node:test`）。GitHub Actions では Node.js 24 を使用します。
 
@@ -25,6 +26,8 @@ scripts/check-epic-free-games.js   ← エントリポイント
         ├─ lib/filter.js           … 期間 + 実質無料判定（FR-3）
         ├─ lib/state.js (load)     … data/seen-epic-offers.json を読み込み
         │   └─ selectNewOffers     … 通知済みを除外
+        ├─ lib/enrich.js           … 通知直前に評価点・通常価格を補完（失敗は許容）
+        │   └─ providers/epic-details.js … Epic Storefront GraphQL
         ├─ lib/notifier.js         … 1 offer = 1 Slack POST（FR-5/FR-6）
         └─ lib/state.js (record + save)
             └─ ★ 成功した offer のみ追記
@@ -45,9 +48,11 @@ scripts/check-epic-free-games.js   ← エントリポイント
 ├── scripts/
 │   ├── check-epic-free-games.js       # エントリポイント
 │   ├── providers/epic.js              # Epic API 取得 + 形式変換
+│   ├── providers/epic-details.js      # 評価点・通常価格 Epic Storefront GraphQL
 │   └── lib/
 │       ├── filter.js                  # 無料配布判定
 │       ├── state.js                   # 重複防止用の状態管理
+│       ├── enrich.js                  # 通知直前の補完（best effort）
 │       └── notifier.js                # Slack 通知 + JST 整形
 ├── test/
 │   ├── *.test.js                      # node --test 用テスト
@@ -126,7 +131,11 @@ scripts/check-epic-free-games.js   ← エントリポイント
 Epic の `freeGamesPromotions` に掲載された配布のうち、開始時刻以降、終了時刻より前で現在価格が 0 のものを調べます。
 
 - 通常の配布では、通常価格が 0 より大きい PC ゲーム本体とゲームバンドルを対象にします。
-- ホリデーセールなどのミステリーゲームでは、公開後も配布枠の通常価格が 0 のままになることがあります。`OTHERS` で `freegames/vaulted` と `games` の両カテゴリが付き、全額割引（`discountPercentage: 0`）でタイトルと商品ページが公開されたものも通知します。予告の `productSlug: "[]"` は除外し、通常価格が不明な場合は Slack に表示しません。
+- ホリデーセールなどのミステリーゲームでは、公開後も配布枠の通常価格が 0 のままになることがあります。`OTHERS` で `freegames/vaulted` と `games` の両カテゴリが付き、全額割引（`discountPercentage: 0`）でタイトルと商品ページが公開されたものも通知します。予告の `productSlug: "[]"` は除外します。
+- 配布枠の通常価格が 0 のときは、商品ページの slug から Epic Storefront GraphQL で商品本体の通常価格を引き直して表示します。商品ページと offer id が引けない、タイトルが一致しない、価格が 0 のままのいずれかの場合は Slack に表示しません。
+- Epic プレイヤー評価は平均点のみ通知します。評価件数は Epic の公開 API にフィールドが無いため取得できません。評価は商品（sandbox）単位のため、DLC やバンドルでは本体や同梱タイトルの評価になることがあります。
+- 評価点・通常価格の補完は通知の直前に、通知対象の offer だけに対して行います。1 リクエスト 10 秒・全体 30 秒の上限があり、失敗した項目は省略して通知します。
+- 補完に使う Epic Storefront GraphQL は、Launcher の User-Agent 以外には 403 を返します。`scripts/providers/epic-details.js` の `USER_AGENT` は Launcher を名乗ります。公開 API ですが Epic の利用規約上のリスクと、予告なしに遮断される可能性がある点は承知の上で使用してください。403 になった場合も通知は画像以外の情報だけで送信されます。
 
 [GitHub Actions の定期実行](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) は混雑時に遅延・欠落することがあります。15 分間隔は設定値です。配布期間中に一度も実行されなかった場合、終了後の通知は行いません。
 
@@ -165,12 +174,23 @@ npm test
 - 連続して 4xx が出続ける場合は Epic 側のエンドポイント変更の可能性。`scripts/providers/epic.js` の `DEFAULT_ENDPOINT` を見直す
 - `[epic-provider] HTTP <code>` ログにエラー本文が記録されるので参考に
 
+### 評価点・通常価格が表示されない
+
+通知直前の補完（`scripts/lib/enrich.js` + `scripts/providers/epic-details.js`）は **best effort** で、失敗しても通知自体は送信されます。Actions ログで切り分けます。
+
+- `[epic-details] ... HTTP 403`：Epic Storefront GraphQL は Launcher 以外の User-Agent に 403 を返します。`USER_AGENT` を見直す
+- `[epic-details] ... unavailable: ...`：GraphQL 側のエラー（評価がまだ無い商品など）。この場合は表示しないのが正常
+- `[epic-details] list price skipped ...`：商品ページが引けない、またはタイトルが一致しないため通常価格を出していません
+- `[enrich] details=0/1`：補完できた offer が 0 件。通知は送信済み
+- `[enrich] ... time budget exhausted`：補完の合計 30 秒を超えたため、残りは補完なしで送信します
+
 ### Slack 通知失敗
 
 - `[notifier] Slack POST failed for "..."`：HTTP ステータスを確認
   - `404`：Webhook が削除/無効化されている → Slack で再発行 → `SLACK_WEBHOOK_URL` Secret を更新
   - `429`：レート制限。本実装は 1 offer = 1 POST のシーケンシャル送信なので通常起こらない
 - 失敗した offer は state に記録されないので、次回 cron で自動再試行されます
+- `[notifier] Slack rejected the block payload ...`：画像付き blocks を Slack が 400 で拒否したため、テキストのみで再送して成功したログです（画像は表示されません）
 
 ### state ファイルの競合
 

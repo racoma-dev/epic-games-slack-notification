@@ -4,7 +4,9 @@ import {
   notifyOffer,
   notifyOffers,
   buildMessageText,
+  buildMessageBlocks,
   formatJst,
+  formatRating,
   formatRemaining,
   formatPrice,
 } from "../scripts/lib/notifier.js";
@@ -74,6 +76,26 @@ test("formatPrice: returns null on non-numeric or missing currency", () => {
   assert.equal(formatPrice(1080, null), null);
 });
 
+// -------------------- formatRating --------------------
+
+test("formatRating: always shows two decimals", () => {
+  assert.equal(formatRating(4.83), "4.83");
+  assert.equal(formatRating(4.9), "4.90");
+  assert.equal(formatRating(4), "4.00");
+  assert.equal(formatRating(4.567), "4.57");
+  assert.equal(formatRating(5), "5.00");
+});
+
+test("formatRating: returns null for missing or out-of-range values", () => {
+  assert.equal(formatRating(null), null);
+  assert.equal(formatRating(undefined), null);
+  assert.equal(formatRating("4.5"), null);
+  assert.equal(formatRating(0), null);
+  assert.equal(formatRating(-1), null);
+  assert.equal(formatRating(5.1), null);
+  assert.equal(formatRating(Number.NaN), null);
+});
+
 // -------------------- buildMessageText --------------------
 
 test("buildMessageText: includes all required + recommended fields", () => {
@@ -89,6 +111,11 @@ test("buildMessageText: includes all required + recommended fields", () => {
   // Optional (price + type)
   assert.match(text, /通常価格: /);
   assert.match(text, /種別: 本体/);
+});
+
+test("buildMessageText: shows the Epic player rating when it is known", () => {
+  assert.match(buildMessageText({ ...sampleOffer, rating: 4.83 }, { now: NOW }), /レビュー: ★4\.83 \/ 5/);
+  assert.doesNotMatch(buildMessageText(sampleOffer, { now: NOW }), /レビュー/);
 });
 
 test("buildMessageText: starts with the spec emoji header", () => {
@@ -114,6 +141,41 @@ test("buildMessageText: maps offerType to Japanese label", () => {
   assert.match(buildMessageText({ ...sampleOffer, offerType: "BUNDLE" }, { now: NOW }), /種別: バンドル/);
 });
 
+// -------------------- buildMessageBlocks --------------------
+
+test("buildMessageBlocks: title image first, then the message text", () => {
+  const offer = { ...sampleOffer, rating: 4.83, imageUrl: "https://cdn1.epicgames.com/spt-assets/game-wide.jpg" };
+  const blocks = buildMessageBlocks(offer, { now: NOW });
+  assert.equal(blocks.length, 2);
+  assert.deepEqual(blocks[0], {
+    type: "image",
+    image_url: "https://cdn1.epicgames.com/spt-assets/game-wide.jpg",
+    alt_text: "Example Game",
+  });
+  assert.equal(blocks[1].type, "section");
+  assert.equal(blocks[1].text.type, "mrkdwn");
+  assert.match(blocks[1].text.text, /タイトル: Example Game/);
+  assert.match(blocks[1].text.text, /レビュー: ★4\.83 \/ 5/);
+});
+
+test("buildMessageBlocks: omits the image block without a usable https image", () => {
+  for (const imageUrl of [undefined, null, "", "http://insecure.example/x.jpg", "javascript:alert(1)"]) {
+    const blocks = buildMessageBlocks({ ...sampleOffer, imageUrl }, { now: NOW });
+    assert.equal(blocks.length, 1, String(imageUrl));
+    assert.equal(blocks[0].type, "section");
+  }
+});
+
+test("buildMessageBlocks: escapes mrkdwn control characters in the text", () => {
+  const blocks = buildMessageBlocks({ ...sampleOffer, title: "Bread & Fred <Remastered>" }, { now: NOW });
+  assert.match(blocks[0].text.text, /Bread &amp; Fred &lt;Remastered&gt;/);
+});
+
+test("buildMessageBlocks: falls back to a generic alt text for an untitled offer", () => {
+  const blocks = buildMessageBlocks({ imageUrl: "https://cdn1.epicgames.com/x.jpg" }, { now: NOW });
+  assert.equal(blocks[0].alt_text, "Epic Games Store");
+});
+
 // -------------------- notifyOffer --------------------
 
 test("notifyOffer: returns ok:false when webhook URL is missing", async () => {
@@ -137,6 +199,22 @@ test("notifyOffer: posts JSON with text payload to the webhook URL", async () =>
   const body = JSON.parse(captured[0].init.body);
   assert.equal(typeof body.text, "string");
   assert.match(body.text, /Example Game/);
+  assert.ok(Array.isArray(body.blocks));
+  assert.equal(body.blocks.at(-1).type, "section");
+});
+
+test("notifyOffer: sends the title image as an image block", async () => {
+  let body;
+  const fakeFetch = async (_url, init) => {
+    body = JSON.parse(init.body);
+    return { ok: true, status: 200, text: async () => "" };
+  };
+  await notifyOffer(
+    { ...sampleOffer, imageUrl: "https://cdn1.epicgames.com/spt-assets/game-wide.jpg" },
+    { webhookUrl: SECRET_WEBHOOK, fetchImpl: fakeFetch, now: NOW },
+  );
+  assert.equal(body.blocks[0].type, "image");
+  assert.equal(body.blocks[0].image_url, "https://cdn1.epicgames.com/spt-assets/game-wide.jpg");
 });
 
 test("notifyOffer: payload does NOT contain the webhook URL (NFR-3)", async () => {
@@ -147,6 +225,51 @@ test("notifyOffer: payload does NOT contain the webhook URL (NFR-3)", async () =
   };
   await notifyOffer(sampleOffer, { webhookUrl: SECRET_WEBHOOK, fetchImpl: fakeFetch, now: NOW });
   assert.doesNotMatch(bodyStr, /SUPER|SECRET|TOKEN12345/);
+});
+
+test("notifyOffer: a rejected block payload falls back to plain text", async () => {
+  const bodies = [];
+  const fakeFetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return bodies.length === 1
+      ? { ok: false, status: 400, statusText: "Bad Request", text: async () => "invalid_blocks" }
+      : { ok: true, status: 200, text: async () => "" };
+  };
+  const r = await notifyOffer(
+    { ...sampleOffer, imageUrl: "https://cdn1.epicgames.com/spt-assets/game-wide.jpg" },
+    { webhookUrl: SECRET_WEBHOOK, fetchImpl: fakeFetch, now: NOW, logger: silentLogger },
+  );
+  assert.equal(r.ok, true);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies[0].blocks);
+  assert.equal(bodies[1].blocks, undefined);
+  assert.match(bodies[1].text, /Example Game/);
+});
+
+test("notifyOffer: the 400 fallback log does not leak the webhook URL (NFR-3)", async () => {
+  const logged = [];
+  const logger = { error: (m) => logged.push(m), warn: (m) => logged.push(m), info: (m) => logged.push(m) };
+  const fakeFetch = async () => ({
+    ok: false, status: 400, statusText: "Bad Request",
+    text: async () => `invalid_blocks for ${SECRET_WEBHOOK}`,
+  });
+  await notifyOffer(sampleOffer, { webhookUrl: SECRET_WEBHOOK, fetchImpl: fakeFetch, now: NOW, logger });
+  assert.match(logged.join("\n"), /retrying as plain text/);
+  assert.doesNotMatch(logged.join("\n"), /SUPER|SECRET|TOKEN12345/);
+});
+
+test("notifyOffer: does not retry when the plain-text retry also fails", async () => {
+  let calls = 0;
+  const fakeFetch = async () => {
+    calls++;
+    return { ok: false, status: 400, statusText: "Bad Request", text: async () => "invalid_payload" };
+  };
+  const r = await notifyOffer(sampleOffer, {
+    webhookUrl: SECRET_WEBHOOK, fetchImpl: fakeFetch, now: NOW, logger: silentLogger,
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.error.message, /HTTP 400/);
+  assert.equal(calls, 2);
 });
 
 test("notifyOffer: HTTP error returns ok:false and does NOT throw", async () => {
